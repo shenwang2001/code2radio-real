@@ -8,6 +8,8 @@ const all = s => [...document.querySelectorAll(s)]
 const canvas=$('canvas'), stage=$('main'), status=$('#status')
 const divider=$('#split'), tooltip=$('#inspect'), marker=$('#point')
 const pins=all('[data-pin]')
+const beacon=$('#rx')
+const pinCenters=[]
 const scenes={s2:'s2_pq_passage',s4:'s4_qr_passage',s5:'s5_qr512'}
 const cache=new Map(), loader=new GLTFLoader()
 const renderer=new THREE.WebGLRenderer({canvas,alpha:true,antialias:true,powerPreference:'high-performance'})
@@ -34,14 +36,18 @@ let pendingPointer, splitPointer, tap
 async function loadScene(key) {
   const path='./assets/'+scenes[key]+'/'
   const [data,model]=await Promise.all([
-    fetch(path+'rf_data.json').then(r=>{
+    fetch(path+'rf_data.json?v=2').then(r=>{
       if(!r.ok)throw Error('Signal data unavailable')
       return r.json()
     }),
-    loader.loadAsync(path+'scene.glb')
+    loader.loadAsync(path+'scene.glb?v=2')
   ])
   const meta=data.scene_meta
+  const rig=model.scene.getObjectByName('RobotRig')
+  const clip=THREE.AnimationClip.findByName(model.animations,'FullTimelineLoop')
+  if(!rig || !clip || clip.duration!==data.timeline.loop_duration_s)throw Error('Incomplete scene timeline')
   const cutaway=(meta.hide_nodes ?? [meta.ceiling_group]).map(name=>model.scene.getObjectByName(name))
+    .filter(node=>node && !node.getObjectById(rig.id))
   const scene=new THREE.Scene()
   const sun=new THREE.DirectionalLight(0xfff7e8,1.85)
   const bounds=meta.room_bounds ?? meta.bounds
@@ -66,9 +72,12 @@ async function loadScene(key) {
   const signals=createSignals(data,key)
   scene.add(signals.map,...signals.paths)
   const mixer=new THREE.AnimationMixer(model.scene)
-  for(const clip of model.animations)mixer.clipAction(clip).play()
+  mixer.timeScale=1
+  const action=mixer.clipAction(clip)
+  action.clampWhenFinished=false
+  action.setLoop(THREE.LoopRepeat,Infinity).setEffectiveTimeScale(1).play()
   const anchors=pins.map(pin=>new THREE.Vector3().fromArray(data.txs[pin.dataset.pin].gltf))
-  return {key,data,scene,mixer,signals,cutaway,anchors,model:model.scene}
+  return {key,data,scene,mixer,rig,signals,cutaway,anchors,model:model.scene}
 }
 
 // Frame the actual visible architecture. The long axes of the two passages
@@ -161,7 +170,7 @@ function frameBeads() {
 function reset() {
   clearInspection()
   frameView()
-  // The measured walk occupies just the first eight metres of the passage.
+  // The recorded route doubles back within the entrance end of the passage.
   const acrossRoute=current?.key==='s2' && width/height>=1.15
   setSplit(acrossRoute ? project(vector.set(2.6,.3,-3.9)).x/width : .5)
 }
@@ -266,6 +275,22 @@ function project(position) {
   vector.y=(1-vector.y)*height/2
   return vector
 }
+// Project the shared receiver once per frame. Keep a legible ring on small screens.
+function positionReceiver(rig) {
+  rig.getWorldPosition(vector)
+  const distance=camera.position.distanceTo(vector)
+  const {x,y,z}=project(vector)
+  beacon.hidden=z>1||z< -1||x<0||x>width||y<0||y>height
+  if(beacon.hidden)return
+  const pixelsPerMetre=height*camera.projectionMatrix.elements[5]/(2*distance)
+  const diameter=clamp(Math.round(.72*pixelsPerMetre)+6,22,64)
+  const labelY=y-diameter/2-2
+  const nearHandle=Math.abs(x-clamp(share*width,17,width-17))<29 && Math.abs(labelY-height/2)<25
+  const nearPin=showPins && pinCenters.some(([a,b])=>Math.abs(x-a)<40 && Math.abs(labelY-b)<21)
+  beacon.classList.toggle('compact',nearHandle||nearPin||labelY<10)
+  beacon.style.width=diameter+'px'
+  beacon.style.transform='translate('+x+'px,'+y+'px)'
+}
 // Keep short leaders clear of the handle, comparison captions and each other.
 const pinOffsets={
   s2:{wide:[[0,-43],[-36,-29]],tall:[[-37,-31],[40,-20]]},
@@ -273,7 +298,7 @@ const pinOffsets={
   s5:{wide:[[0,-43],[0,-43]],tall:[[-29,-33],[-30,-32]]}
 }
 function positionPins() {
-  const used=[]
+  pinCenters.length=0
   const narrow=width<=640
   const offsets=pinOffsets[current.key][width/height<1.15?'tall':'wide']
   current.anchors.forEach((p,i)=>{
@@ -286,9 +311,9 @@ function positionPins() {
       return left>29&&left<width-29&&top>14&&top<height-14 &&
         !(top<71 && Math.min(left,width-left)<(narrow?178:315)) &&
         !(Math.abs(left-share*width)<45 && Math.abs(top-height/2)<32) &&
-        used.every(([a,b])=>Math.abs(left-a)>56 || Math.abs(top-b)>27)
+        pinCenters.every(([a,b])=>Math.abs(left-a)>56 || Math.abs(top-b)>27)
     }) ?? [clamp(x,29,width-29)-x,clamp(y+38,14,height-14)-y]
-    used.push([x+dx,y+dy])
+    pinCenters.push([x+dx,y+dy])
     pin.style.transform='translate('+x+'px,'+y+'px)'
     pin.style.setProperty('--stem',Math.hypot(dx,dy)+'px')
     pin.style.setProperty('--angle',Math.atan2(dx,-dy)+'rad')
@@ -358,9 +383,10 @@ canvas.addEventListener('pointerleave',()=>{if(!locked)clearInspection()})
 window.addEventListener('keydown',e=>{if(e.key==='Escape')clearInspection()})
 
 let lastTime=0
+document.addEventListener('visibilitychange',()=>{lastTime=0})
 function draw(now) {
   if(!current || !current.signals.paths[0].instanceColor || document.hidden)return
-  const dt=lastTime?Math.min(.1,(now-lastTime)/1000):0
+  const dt=lastTime?(now-lastTime)/1000:0
   lastTime=now
   flushDivider()
   controls.update()
@@ -368,6 +394,7 @@ function draw(now) {
   const {scene,signals,mixer}=current
   mixer.update(dt)
   if(dirty){reposition();dirty=false}
+  positionReceiver(current.rig)
   const cut=Math.round(canvas.width*share)
   renderer.info.reset()
   // One camera, one skeletal pose and one shadow pass for the whole frame.
