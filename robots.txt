@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+Disallow: /code2radio-real/assets/
+Disallow: /code2radio-real/vendor/

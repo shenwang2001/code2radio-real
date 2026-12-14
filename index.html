@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="Compare ESP32 measurements with simulated radio coverage in three animated indoor scenes at Hong Kong PolyU.">
+  <title>Code2Radio · Indoor radio at Hong Kong PolyU</title>
+  <link rel="icon" href="./mark.svg" type="image/svg+xml">
+  <link rel="preload" href="./fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./fonts/newsreader-italic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./gallery.css">
+  <script type="importmap">
+    {"imports":{"three":"./vendor/build/three.module.js","three/addons/":"./vendor/examples/jsm/"}}
+  </script>
+  <script type="module" src="./gallery.js"></script>
+</head>
+<body>
+  <header>
+    <h1><img width="42" height="42" src="./mark.svg" alt="">Code2Radio</h1>
+    <p>Indoor radio at Hong Kong PolyU</p>
+    <div class="picker">
+      <div class="choices" role="group" aria-label="Indoor scene">
+        <button data-scene="s2" aria-pressed="true">S2 · PQ Passage</button>
+        <button data-scene="s4" aria-pressed="false">S4 · QR Corridor</button>
+        <button data-scene="s5" aria-pressed="false">S5 · QR512 Room</button>
+      </div>
+      <div class="choices" role="group" aria-label="Transmitter">
+        <button data-tx="TX_02" aria-pressed="true">TX_02</button>
+        <button data-tx="TX_03" aria-pressed="false">TX_03</button>
+      </div>
+    </div>
+  </header>
+  <main aria-label="Interactive radio comparison" aria-busy="true">
+    <canvas tabindex="0" aria-label="Drag to orbit, pinch or scroll to zoom, tap a trajectory bead to compare signals. Arrow keys rotate the view."></canvas>
+    <div id="labels">
+      <div class="glass"><strong>Real Scene</strong><span>Measured ESP32 RSSI</span></div>
+      <div class="glass"><strong>Code2Radio</strong><span>Full Simulated RSSI</span></div>
+    </div>
+    <div id="split" role="slider" tabindex="0" aria-label="Measured share of the view" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
+      <div class="handle glass"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="m6 6-4 4 4 4m8-8 4 4-4 4M2 10h16"/></svg></div>
+    </div>
+    <div id="pins" hidden aria-hidden="true">
+      <div data-pin="TX_02"><span>TX_02</span></div>
+      <div data-pin="TX_03"><span>TX_03</span></div>
+    </div>
+    <div id="inspect" class="glass" hidden role="status">
+      <small></small>
+      <div>Measured <b></b></div>
+      <div>Code2Radio <b></b></div>
+      <div>Absolute error <b></b></div>
+    </div>
+    <div id="point" hidden></div>
+    <div id="status" class="glass" role="status">Loading PQ Passage…</div>
+  </main>
+  <footer>
+    <section class="readings glass" aria-label="Signal statistics" hidden>
+      <dl id="metrics" aria-live="polite">
+        <div title="Mean absolute error of the centered packet readings"><dt>MAE</dt><dd id="mae"></dd></div>
+        <div title="Pearson correlation"><dt>Correlation</dt><dd id="corr"></dd></div>
+        <div title="Absolute error in the difference between transmitters, without an offset"><dt>Zero-Offset ΔP</dt><dd id="delta"></dd></div>
+        <div title="Matched ESP32 packets from both transmitters"><dt>Packets</dt><dd id="packets"></dd></div>
+      </dl>
+      <div id="legend">
+        <span>Centered RSSI <span class="unit">(dB)</span></span>
+        <div><span>−18</span><i></i><span>+18</span></div>
+      </div>
+    </section>
+    <div id="tools" class="glass" role="group" aria-label="View controls">
+      <button id="reset" title="Restore starting view">Reset</button>
+      <button id="out" aria-label="Zoom out">−</button>
+      <button id="in" aria-label="Zoom in">+</button>
+      <button id="roof" aria-pressed="false" title="Show or hide the roof">Roof</button>
+      <button id="toggle-pins" aria-pressed="true" title="Show or hide transmitter locations">Pins</button>
+    </div>
+  </footer>
+</body>
+</html>
