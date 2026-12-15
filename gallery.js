@@ -8,7 +8,6 @@ const all = s => [...document.querySelectorAll(s)]
 const canvas=$('canvas'), stage=$('main'), status=$('#status')
 const divider=$('#split'), tooltip=$('#inspect'), marker=$('#point')
 const pins=all('[data-pin]')
-const vehicleLayer=1
 const pinCenters=[]
 const scenes={
   s2:{folder:'s2_pq_passage',seconds:52},
@@ -16,7 +15,7 @@ const scenes={
   s5:{folder:'s5_qr512',seconds:35}
 }
 const cache=new Map(), loader=new GLTFLoader()
-const renderer=new THREE.WebGLRenderer({canvas,alpha:true,antialias:true,powerPreference:'high-performance'})
+const renderer=new THREE.WebGLRenderer({canvas,alpha:true,antialias:true,stencil:true,powerPreference:'high-performance'})
 renderer.setClearColor(0xffffff,0)
 renderer.shadowMap.enabled=true
 renderer.shadowMap.type=THREE.PCFShadowMap
@@ -77,15 +76,23 @@ async function loadScene(key) {
   })
   const sky=new THREE.HemisphereLight(0xf2f6ff,0xfff0df,2.32)
   scene.add(sun,sun.target,sky,model.scene)
-  // Keep the normal shadow pass. Only the solid car body and its lights also
-  // participate in the foreground pass. The contact shadow stays on the floor.
-  sun.layers.enable(vehicleLayer)
-  sky.layers.enable(vehicleLayer)
+  // Keep the car in the room's usual depth test. Mark only its visible
+  // surfaces, so the raised floor graphics cannot tint the bottoms of tyres.
   rig.traverse(obj=>{
-    if(obj.isMesh && !obj.material.transparent)obj.layers.enable(vehicleLayer)
+    if(!obj.isMesh || obj.material.transparent)return
+    // The exports share some materials with furniture and corridor fittings.
+    const material=obj.material=obj.material.clone()
+    material.stencilWrite=true
+    material.stencilRef=1
+    material.stencilZPass=THREE.ReplaceStencilOp
   })
   const signals=createSignals(data,key,viewport)
-  scene.add(signals.map,...signals.paths,...signals.trails)
+  for(const overlay of [signals.map,...signals.paths,...signals.trails]){
+    // Equal to the cleared stencil value (0). Default stencil operations keep it intact.
+    overlay.material.stencilWrite=true
+    overlay.material.stencilFunc=THREE.EqualStencilFunc
+    scene.add(overlay)
+  }
   const mixer=new THREE.AnimationMixer(model.scene)
   mixer.timeScale=clip.duration/seconds
   const action=mixer.clipAction(clip)
@@ -285,7 +292,7 @@ function project(position) {
   vector.y=(1-vector.y)*height/2
   return vector
 }
-// Keep the divider and HTML transmitter labels clear of the foreground car.
+// Keep the divider and HTML transmitter labels clear of the car.
 function clearVehicle(position) {
   const distance=-vector.copy(position).applyMatrix4(camera.matrixWorldInverse).z
   const {x,y}=project(position)
@@ -409,7 +416,7 @@ function draw(now) {
   camera.updateMatrixWorld()
   const {scene,signals,mixer,action,clip,rig}=current
   mixer.update(dt)
-  // Both views, the foreground vehicle and the trail share this exact GLB pose.
+  // Both views and the trail share this exact GLB pose.
   rig.getWorldPosition(receiver)
   if(signals.advance(action.time/clip.duration,receiver))clearInspection()
   if(dirty){reposition();dirty=false}
@@ -426,15 +433,6 @@ function draw(now) {
     renderer.setScissor(x,0,w,canvas.height)
     renderer.render(scene,camera)
   }
-  // Draw the real Wheeltec once across the split, above all scene geometry.
-  // Clearing depth only preserves both views and the car's own self-occlusion.
-  renderer.setScissor(0,0,canvas.width,canvas.height)
-  camera.layers.set(vehicleLayer)
-  renderer.autoClear=false
-  renderer.clearDepth()
-  renderer.render(scene,camera)
-  camera.layers.set(0)
-  renderer.autoClear=true
 }
 resize()
 renderer.setAnimationLoop(draw)
