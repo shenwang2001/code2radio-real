@@ -9,11 +9,11 @@
   <link rel="icon" href="./mark.svg" type="image/svg+xml">
   <link rel="preload" href="./fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./fonts/newsreader-italic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="./gallery.css?v=2">
+  <link rel="stylesheet" href="./gallery.css?v=3">
   <script type="importmap">
     {"imports":{"three":"./vendor/build/three.module.js","three/addons/":"./vendor/examples/jsm/"}}
   </script>
-  <script type="module" src="./gallery.js?v=2"></script>
+  <script type="module" src="./gallery.js?v=3"></script>
 </head>
 <body>
   <header>
@@ -32,7 +32,7 @@
     </div>
   </header>
   <main aria-label="Interactive radio comparison" aria-busy="true">
-    <canvas tabindex="0" aria-label="Drag to orbit, pinch or scroll to zoom, tap a trajectory bead to compare signals. Arrow keys rotate the view."></canvas>
+    <canvas tabindex="0" aria-label="Drag to orbit, pinch or scroll to zoom, tap the receiver trail to compare signals. Arrow keys rotate the view."></canvas>
     <div id="labels">
       <div class="glass"><strong>Real Scene</strong><span>Measured ESP32 RSSI</span></div>
       <div class="glass"><strong>Code2Radio</strong><span>Full Simulated RSSI</span></div>
@@ -40,7 +40,6 @@
     <div id="split" role="slider" tabindex="0" aria-label="Measured share of the view" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
       <div class="handle glass"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="m6 6-4 4 4 4m8-8 4 4-4 4M2 10h16"/></svg></div>
     </div>
-    <div id="rx" hidden aria-hidden="true"></div>
     <div id="pins" hidden aria-hidden="true">
       <div data-pin="TX_02"><span>TX_02</span></div>
       <div data-pin="TX_03"><span>TX_03</span></div>

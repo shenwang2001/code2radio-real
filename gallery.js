@@ -1,16 +1,20 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { createSignals, metricsFor, readings } from './signals.js'
+import { createSignals, metricsFor, readings } from './signals.js?v=3'
 
 const $ = s => document.querySelector(s)
 const all = s => [...document.querySelectorAll(s)]
 const canvas=$('canvas'), stage=$('main'), status=$('#status')
 const divider=$('#split'), tooltip=$('#inspect'), marker=$('#point')
 const pins=all('[data-pin]')
-const beacon=$('#rx')
+const vehicleLayer=1
 const pinCenters=[]
-const scenes={s2:'s2_pq_passage',s4:'s4_qr_passage',s5:'s5_qr512'}
+const scenes={
+  s2:{folder:'s2_pq_passage',seconds:52},
+  s4:{folder:'s4_qr_passage',seconds:60},
+  s5:{folder:'s5_qr512',seconds:35}
+}
 const cache=new Map(), loader=new GLTFLoader()
 const renderer=new THREE.WebGLRenderer({canvas,alpha:true,antialias:true,powerPreference:'high-performance'})
 renderer.setClearColor(0xffffff,0)
@@ -29,18 +33,21 @@ controls.maxDistance=90
 controls.maxPolarAngle=Math.PI*.49
 const {clamp,degToRad}=THREE.MathUtils
 const vector=new THREE.Vector3()
+const receiver=new THREE.Vector3()
+const viewport=new THREE.Vector3()
 let current, requested='s2', tx='TX_02', roof=false, showPins=true
 let width=0,height=0,dpr=1,share=.5,dirty=true,selected=null,locked=false
 let pendingPointer, splitPointer, tap
 
 async function loadScene(key) {
-  const path='./assets/'+scenes[key]+'/'
+  const {folder,seconds}=scenes[key]
+  const path='./assets/'+folder+'/'
   const [data,model]=await Promise.all([
-    fetch(path+'rf_data.json?v=2').then(r=>{
+    fetch(path+'rf_data.json?v=3').then(r=>{
       if(!r.ok)throw Error('Signal data unavailable')
       return r.json()
     }),
-    loader.loadAsync(path+'scene.glb?v=2')
+    loader.loadAsync(path+'scene.glb?v=3')
   ])
   const meta=data.scene_meta
   const rig=model.scene.getObjectByName('RobotRig')
@@ -68,24 +75,32 @@ async function loadScene(key) {
     if(obj.isSkinnedMesh)obj.frustumCulled=false
     if(obj.material.map)obj.material.map.anisotropy=4
   })
-  scene.add(sun,sun.target,new THREE.HemisphereLight(0xf2f6ff,0xfff0df,2.32),model.scene)
-  const signals=createSignals(data,key)
-  scene.add(signals.map,...signals.paths)
+  const sky=new THREE.HemisphereLight(0xf2f6ff,0xfff0df,2.32)
+  scene.add(sun,sun.target,sky,model.scene)
+  // Keep the normal shadow pass. Only the solid car body and its lights also
+  // participate in the foreground pass. The contact shadow stays on the floor.
+  sun.layers.enable(vehicleLayer)
+  sky.layers.enable(vehicleLayer)
+  rig.traverse(obj=>{
+    if(obj.isMesh && !obj.material.transparent)obj.layers.enable(vehicleLayer)
+  })
+  const signals=createSignals(data,key,viewport)
+  scene.add(signals.map,...signals.paths,...signals.trails)
   const mixer=new THREE.AnimationMixer(model.scene)
-  mixer.timeScale=1
+  mixer.timeScale=clip.duration/seconds
   const action=mixer.clipAction(clip)
   action.clampWhenFinished=false
   action.setLoop(THREE.LoopRepeat,Infinity).setEffectiveTimeScale(1).play()
   const anchors=pins.map(pin=>new THREE.Vector3().fromArray(data.txs[pin.dataset.pin].gltf))
-  return {key,data,scene,mixer,rig,signals,cutaway,anchors,model:model.scene}
+  return {key,data,scene,mixer,action,clip,rig,signals,cutaway,anchors,model:model.scene}
 }
 
 // Frame the actual visible architecture. The long axes of the two passages
 // run in different directions. Turn each along the tall side of a phone.
 const views={
   s2:{wide:[66,71,11.5,1.5,.7,-3],tall:[18,54,13,2,.7,-6]},
-  s4:{wide:[-15,65,36,16,.7,0],tall:[-75,49,21,12,.7,0]},
-  s5:{wide:[61,39,19,3.39,.1,-4.5],tall:[58,47,21,3.39,.1,-4.5]}
+  s4:{wide:[-15,74,36,16,.7,0],tall:[-75,58,21,12,.7,0]},
+  s5:{wide:[22,54,19,3.39,.1,-4.5],tall:[22,55,21,3.39,.1,-4.5]}
 }
 function frameView() {
   if(!current || !width || !height)return
@@ -120,7 +135,6 @@ function frameView() {
   const center=rect.getCenter(new THREE.Vector3())
   camera.zoom=Math.min((tall?1.86:1.82)/size.x,(1-headroom/height)*1.88/size.y)
   camera.setViewOffset(width,height,center.x*camera.zoom*width/2,-center.y*camera.zoom*height/2-headroom/2,width,height)
-  frameBeads()
   dirty=true
 }
 
@@ -130,6 +144,7 @@ function resize() {
   if(!w||!h || (width===w&&height===h&&ratio===dpr))return
   width=w;height=h;dpr=ratio
   renderer.setSize(Math.round(w*ratio),Math.round(h*ratio),false)
+  viewport.set(canvas.width,canvas.height,ratio)
   renderer.setViewport(0,0,canvas.width,canvas.height)
   frameView()
   setSplit(share)
@@ -159,13 +174,8 @@ function setTransmitter(next) {
   $('#packets').textContent=metrics.n_packets.toLocaleString('en-US')
   pins.forEach(pin=>pin.classList.toggle('active',pin.dataset.pin===tx))
   current.signals.populate(tx)
-  frameBeads()
   clearInspection()
   dirty=true
-}
-function frameBeads() {
-  const scale=controls.getDistance()*Math.tan(degToRad(camera.fov/2))*2/(height*camera.zoom)
-  current.signals.size(scale*(width/height<1.15?2.55:2.25))
 }
 function reset() {
   clearInspection()
@@ -275,27 +285,31 @@ function project(position) {
   vector.y=(1-vector.y)*height/2
   return vector
 }
-// Project the shared receiver once per frame. Keep a legible ring on small screens.
-function positionReceiver(rig) {
-  rig.getWorldPosition(vector)
-  const distance=camera.position.distanceTo(vector)
-  const {x,y,z}=project(vector)
-  beacon.hidden=z>1||z< -1||x<0||x>width||y<0||y>height
-  if(beacon.hidden)return
-  const pixelsPerMetre=height*camera.projectionMatrix.elements[5]/(2*distance)
-  const diameter=clamp(Math.round(.72*pixelsPerMetre)+6,22,64)
-  const labelY=y-diameter/2-2
-  const nearHandle=Math.abs(x-clamp(share*width,17,width-17))<29 && Math.abs(labelY-height/2)<25
-  const nearPin=showPins && pinCenters.some(([a,b])=>Math.abs(x-a)<40 && Math.abs(labelY-b)<21)
-  beacon.classList.toggle('compact',nearHandle||nearPin||labelY<10)
-  beacon.style.width=diameter+'px'
-  beacon.style.transform='translate('+x+'px,'+y+'px)'
+// Keep the divider and HTML transmitter labels clear of the foreground car.
+function clearVehicle(position) {
+  const distance=-vector.copy(position).applyMatrix4(camera.matrixWorldInverse).z
+  const {x,y}=project(position)
+  const radius=Math.min(80,3+.32*height*camera.projectionMatrix.elements[5]/(2*distance))
+  const crossing=distance>0 && Math.abs(x-share*width)<radius
+  divider.classList.toggle('crossing',crossing)
+  if(crossing){
+    divider.style.setProperty('--above',y-radius+'px')
+    divider.style.setProperty('--below',y+radius+'px')
+  }
+  const near=Math.abs(x-clamp(share*width,17,width-17))<radius+21 && Math.abs(y-height/2)<radius+21
+  divider.classList.toggle('shifted',distance>0&&near)
+  if(showPins)for(let i=0;i<pinCenters.length;i++){
+    const pin=pinCenters[i]
+    const label=Math.abs(x-pin.x)<radius+22 && Math.abs(y-pin.y)<radius+10
+    const anchor=Math.hypot(x-pin.ax,y-pin.ay)<radius+3
+    pin.element.classList.toggle('occluded',distance>0&&(label||anchor))
+  }
 }
 // Keep short leaders clear of the handle, comparison captions and each other.
 const pinOffsets={
-  s2:{wide:[[0,-43],[-36,-29]],tall:[[-37,-31],[40,-20]]},
-  s4:{wide:[[0,41],[0,-43]],tall:[[39,23],[-42,-10]]},
-  s5:{wide:[[0,-43],[0,-43]],tall:[[-29,-33],[-30,-32]]}
+  s2:{wide:[[0,-33],[-30,-24]],tall:[[-32,-26],[32,-18]]},
+  s4:{wide:[[0,33],[0,-33]],tall:[[32,19],[-36,-9]]},
+  s5:{wide:[[0,-33],[32,-12]],tall:[[-26,-27],[31,-13]]}
 }
 function positionPins() {
   pinCenters.length=0
@@ -311,9 +325,9 @@ function positionPins() {
       return left>29&&left<width-29&&top>14&&top<height-14 &&
         !(top<71 && Math.min(left,width-left)<(narrow?178:315)) &&
         !(Math.abs(left-share*width)<45 && Math.abs(top-height/2)<32) &&
-        pinCenters.every(([a,b])=>Math.abs(left-a)>56 || Math.abs(top-b)>27)
+        pinCenters.every(p=>Math.abs(left-p.x)>56 || Math.abs(top-p.y)>27)
     }) ?? [clamp(x,29,width-29)-x,clamp(y+38,14,height-14)-y]
-    pinCenters.push([x+dx,y+dy])
+    pinCenters.push({x:x+dx,y:y+dy,ax:x,ay:y,element:pin})
     pin.style.transform='translate('+x+'px,'+y+'px)'
     pin.style.setProperty('--stem',Math.hypot(dx,dy)+'px')
     pin.style.setProperty('--angle',Math.atan2(dx,-dy)+'rad')
@@ -333,34 +347,36 @@ function reposition() {
   tooltip.style.left=clamp(p.x-tw/2,8,width-tw-8)+'px'
   tooltip.style.top=clamp(p.y>th+22?p.y-th-16:p.y+16,5,height-th-5)+'px'
 }
-const raycaster=new THREE.Raycaster()
-const cursor=new THREE.Vector2()
 function inspect(e,pin) {
   if(!current || roof || stage.getAttribute('aria-busy')==='true')return
   const rect=canvas.getBoundingClientRect()
   const x=e.clientX-rect.left,y=e.clientY-rect.top
-  cursor.set(x/width*2-1,1-y/height*2)
-  raycaster.setFromCamera(cursor,camera)
   const path=current.signals.paths[x<share*width?0:1]
-  const hit=raycaster.intersectObject(path,false)[0]
-  let index=hit?.instanceId
-  const matrix=new THREE.Matrix4()
-  if(index==null) {
-    // Allow a finger-width target even at the overview zoom.
-    let nearest=e.pointerType==='touch'?15:5
-    for(let i=0;i<path.count;i++) {
-      path.getMatrixAt(i,matrix)
-      const pos=project(vector.setFromMatrixPosition(matrix))
-      const dist=Math.hypot(pos.x-x,pos.y-y)
-      if(pos.z<=1&&pos.z>=-1&&dist<nearest){nearest=dist;index=i}
+  // The hit area stays easy to tap without enlarging the rendered samples.
+  const {indices,through}=path.userData
+  let nearest=e.pointerType==='touch'?16:7,index,px,py
+  for(let i=0;i<path.count;i++) {
+    const j=indices[i]
+    const pos=project(current.signals.points[j])
+    if(pos.z>1||pos.z< -1){px=undefined;continue}
+    const dist=Math.hypot(pos.x-x,pos.y-y)
+    if(dist<nearest){nearest=dist;index=j}
+    // At close zoom, a tap between samples picks the nearer visited end.
+    if(px!==undefined && through[i]>through[i-1]){
+      const dx=pos.x-px,dy=pos.y-py
+      const t=((x-px)*dx+(y-py)*dy)/(dx*dx+dy*dy)
+      if(t>0&&t<1){
+        const d=Math.hypot(x-px-t*dx,y-py-t*dy)
+        if(d<nearest){nearest=d;index=t<.5?indices[i-1]:j}
+      }
     }
+    px=pos.x;py=pos.y
   }
   if(index==null){clearInspection();return}
-  path.getMatrixAt(index,matrix)
-  const record=current.data.trajectory[path.userData.indices[index]]
+  const record=current.data.trajectory[index]
   const [measured,simulated]=readings(record,tx)
   const error=Number.isFinite(measured)&&Number.isFinite(simulated)?Math.abs(measured-simulated):null
-  selected=new THREE.Vector3().setFromMatrixPosition(matrix)
+  selected=current.signals.points[index]
   locked=pin
   tooltip.querySelector('small').textContent='Point '+(record.pose_index ?? record.waypoint_id)+' · '+tx
   tooltip.querySelectorAll('b').forEach((el,i)=>{
@@ -391,10 +407,13 @@ function draw(now) {
   flushDivider()
   controls.update()
   camera.updateMatrixWorld()
-  const {scene,signals,mixer}=current
+  const {scene,signals,mixer,action,clip,rig}=current
   mixer.update(dt)
+  // Both views, the foreground vehicle and the trail share this exact GLB pose.
+  rig.getWorldPosition(receiver)
+  if(signals.advance(action.time/clip.duration,receiver))clearInspection()
   if(dirty){reposition();dirty=false}
-  positionReceiver(current.rig)
+  clearVehicle(receiver)
   const cut=Math.round(canvas.width*share)
   renderer.info.reset()
   // One camera, one skeletal pose and one shadow pass for the whole frame.
@@ -402,11 +421,20 @@ function draw(now) {
   for(let side=0;side<2;side++){
     const x=side?cut:0,w=side?canvas.width-cut:cut
     if(!w)continue
-    signals.paths[0].visible=!side
-    signals.paths[1].visible=signals.map.visible=!!side
+    signals.paths[0].visible=signals.trails[0].visible=!side
+    signals.paths[1].visible=signals.trails[1].visible=signals.map.visible=!!side
     renderer.setScissor(x,0,w,canvas.height)
     renderer.render(scene,camera)
   }
+  // Draw the real Wheeltec once across the split, above all scene geometry.
+  // Clearing depth only preserves both views and the car's own self-occlusion.
+  renderer.setScissor(0,0,canvas.width,canvas.height)
+  camera.layers.set(vehicleLayer)
+  renderer.autoClear=false
+  renderer.clearDepth()
+  renderer.render(scene,camera)
+  camera.layers.set(0)
+  renderer.autoClear=true
 }
 resize()
 renderer.setAnimationLoop(draw)
