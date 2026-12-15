@@ -1,11 +1,13 @@
 import * as THREE from 'three'
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js?v=5'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js?v=5'
-import { createSignals, floorValues, metricsFor, readings } from './signals.js?v=5'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js?v=6'
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js?v=6'
+import { createSignals, floorValues, metricsFor, readings } from './signals.js?v=6'
+
+import { createTrace } from './trace.js?v=6'
 
 const $ = s => document.querySelector(s)
 const all = s => [...document.querySelectorAll(s)]
-const canvas=$('canvas'), stage=$('main'), status=$('#status')
+const canvas=$('main canvas'), stage=$('main'), status=$('#status')
 const divider=$('#split'), tooltip=$('#inspect'), marker=$('#point')
 const pins=all('[data-pin]')
 const pinCenters=[]
@@ -44,12 +46,12 @@ async function loadScene(key) {
   const {folder,seconds}=scenes[key]
   const path='./assets/'+folder+'/'
   const [data,model,values]=await Promise.all([
-    fetch(path+'rf_data.json?v=5').then(r=>{
+    fetch(path+'rf_data.json?v=6').then(r=>{
       if(!r.ok)throw Error('Signal data unavailable')
       return r.json()
     }),
-    loader.loadAsync(path+'scene.glb?v=5'),
-    fetch(path+'heatmap_4d.bin?v=5').then(floorValues)
+    loader.loadAsync(path+'scene.glb?v=6'),
+    fetch(path+'heatmap_4d.bin?v=6').then(floorValues)
   ])
   const meta=data.scene_meta
   const rig=model.scene.getObjectByName('RobotRig')
@@ -182,8 +184,7 @@ function setTransmitter(next) {
   const stat=metricsFor(metrics,tx)
   $('#mae').textContent=stat.centered_mae_db.toFixed(2)+' dB'
   $('#corr').textContent='r = '+stat.pearson_r.toFixed(2)
-  $('#delta').textContent=metrics.inter_tx.raw_mae_db.toFixed(2)+' dB'
-  $('#packets').textContent=metrics.n_packets.toLocaleString('en-US')
+  trace.populate(current.data,tx,current.key==='s1')
   pins.forEach(pin=>pin.classList.toggle('active',pin.dataset.pin===tx))
   current.signals.populate(tx)
   clearInspection()
@@ -207,7 +208,7 @@ async function switchScene(key) {
     if(!cache.has(key))cache.set(key,loadScene(key))
     const result=await cache.get(key)
     if(requested!==key)return
-    $('.readings').hidden=false
+    $('.readings').hidden=$('#trace').hidden=false
     resize()
     current=result
     setTransmitter(tx)
@@ -412,7 +413,37 @@ canvas.addEventListener('pointercancel',()=>{tap=null})
 canvas.addEventListener('pointerleave',()=>{if(!locked)clearInspection()})
 window.addEventListener('keydown',e=>{if(e.key==='Escape')clearInspection()})
 
-let lastTime=0
+let lastTime=0,playing=true
+const trace=createTrace($('#trace'),{
+  seek(u) {
+    if(!current)return
+    const {mixer,clip,action}=current
+    action.time=Math.min(u,1-1e-10)*clip.duration
+    mixer.update(0)
+    clearInspection()
+    lastTime=0
+  },
+  passage() {
+    // Fixed inspection view. The real-time clip and signal scale stay unchanged.
+    const tall=width/height<1.15
+    if(roof)$('#roof').click()
+    controls.enableDamping=false
+    controls.update()
+    controls.target.set(2.82,.35,-7.12)
+    camera.position.setFromSphericalCoords(11,degToRad(tall?14:6),degToRad(tall?8:100)).add(controls.target)
+    camera.clearViewOffset()
+    camera.zoom=tall?1.48:1.97
+    camera.updateProjectionMatrix()
+    controls.update()
+    controls.enableDamping=true
+    setSplit(tall ? .22 : .17)
+  },
+  toggle() {
+    playing=!playing
+    lastTime=0
+    return playing
+  }
+})
 document.addEventListener('visibilitychange',()=>{lastTime=0})
 function draw(now) {
   if(!current || !current.signals.paths[0].instanceColor || document.hidden)return
@@ -422,10 +453,12 @@ function draw(now) {
   controls.update()
   camera.updateMatrixWorld()
   const {scene,signals,mixer,action,clip,rig}=current
-  mixer.update(dt)
-  // Both views and the trail share this exact GLB pose.
+  mixer.update(playing && !trace.scrubbing?dt:0)
+  // The curve, floor and both trails use the pose drawn in this same frame.
+  const u=action.time/clip.duration
   rig.getWorldPosition(receiver)
-  if(signals.advance(action.time/clip.duration,receiver))clearInspection()
+  if(signals.advance(u,receiver))clearInspection()
+  trace.draw(u)
   if(dirty){reposition();dirty=false}
   clearVehicle(receiver)
   const cut=Math.round(canvas.width*share)

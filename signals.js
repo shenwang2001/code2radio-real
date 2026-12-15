@@ -57,7 +57,7 @@ export async function floorValues(response) {
 
 function coverage(grid,values) {
   const {width:w,height:h,valid_mask:mask,phases,valid_cells:cells,slices,unit_db:unit}=grid
-  const stride=cells*slices
+  const stride=cells*slices,cuts=new Set(grid.cuts)
   if(values.length!==2*stride || phases.length!==slices ||
      phases[0]!==0 || phases.at(-1)!==1 || phases.some((v,i)=>i && v<=phases[i-1]))
     throw Error('Floor timeline mismatch')
@@ -113,7 +113,9 @@ function coverage(grid,values) {
     last=u
     while(k>0 && phases[k]>u)k--
     while(k<slices-2 && phases[k+1]<=u)k++
-    const f=(u-phases[k])/(phases[k+1]-phases[k]),a=base+k*cells,b=a+cells
+    // Discrete visibility keys and recording cuts hold the outgoing field.
+    const f=cuts.has(k+1)?0:(u-phases[k])/(phases[k+1]-phases[k])
+    const a=base+k*cells,b=a+cells
     for(let j=0;j<cells;j++)
       field[j]=(values[a+j]+(values[b+j]-values[a+j])*f)*unit-mean
     for(let j=0;j<offsets.length;j++){
