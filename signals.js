@@ -43,31 +43,57 @@ function mapGeometry(grid) {
   return geometry
 }
 
-function coverage(grid,tx,mean) {
-  const {width:w,height:h,valid_mask:mask} = grid
-  const id=tx.toLowerCase().replace('_','')
-  const field=grid[id+'_dbm']
-  const zero=new Set(grid[id+'_zero_indices'])
-  const valid=field.map((v,i)=>Number.isFinite(v) && (!mask || mask[i]) &&
-    !zero.has(i) && v !== grid.no_path_dbm)
-  // Bilinear sampling of the signal inside the mask. Renormalize at an edge
-  // so empty cells never darken the last column of a corridor.
-  const n=4, width=w*n, height=h*n
+// The packed order is TX, time, valid cell. Decode once when the scene loads.
+// Native decompression also works on Pages when a CDN has decoded gzip already.
+export async function floorValues(response) {
+  if(!response.ok)throw Error('Floor data unavailable')
+  let bytes=await response.arrayBuffer()
+  if(new DataView(bytes).getUint16(0)===0x1f8b) {
+    const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
+    bytes=await new Response(stream).arrayBuffer()
+  }
+  return new Int16Array(bytes)
+}
+
+function coverage(grid,values) {
+  const {width:w,height:h,valid_mask:mask,phases,valid_cells:cells,slices,unit_db:unit}=grid
+  const stride=cells*slices
+  if(values.length!==2*stride || phases.length!==slices ||
+     phases[0]!==0 || phases.at(-1)!==1 || phases.some((v,i)=>i && v<=phases[i-1]))
+    throw Error('Floor timeline mismatch')
+  for(let base=0;base<values.length;base+=stride)
+    for(let j=base+cells;j<base+stride;j++)values[j]+=values[j-cells]
+
+  // Cache the four texel indices and normalized weights for each visible pixel.
+  // Renormalizing the edge keeps walls and empty cells out of the field.
+  const n=4,width=w*n,height=h*n
   const pixels=new Uint8Array(width*height*4)
+  const slot=new Int32Array(w*h).fill(-1)
+  const field=new Float32Array(cells)
+  const offsets=new Uint32Array(cells*n*n)
+  const src=new Uint32Array(offsets.length*4),weights=new Float32Array(src.length)
+  let used=0
+  for(let k=0;k<slot.length;k++)if(mask[k])slot[k]=used++
+  if(used!==cells)throw Error('Invalid floor mask')
+  let p=0
   for(let y=0;y<height;y++){
     const v=THREE.MathUtils.clamp((y+.5)/n-.5,0,h-1)
-    const y0=Math.floor(v), y1=Math.min(y0+1,h-1), fy=v-y0
+    const y0=Math.floor(v),y1=Math.min(y0+1,h-1),fy=v-y0
     for(let x=0;x<width;x++){
-      if(!valid[Math.floor(y/n)*w+Math.floor(x/n)]) continue
+      if(!mask[Math.floor(y/n)*w+Math.floor(x/n)])continue
       const u=THREE.MathUtils.clamp((x+.5)/n-.5,0,w-1)
       const x0=Math.floor(u),x1=Math.min(x0+1,w-1),fx=u-x0
-      const a=y0*w+x0,b=y0*w+x1,c=y1*w+x0,d=y1*w+x1
-      const wa=valid[a]?(1-fx)*(1-fy):0,wb=valid[b]?fx*(1-fy):0
-      const wc=valid[c]?(1-fx)*fy:0,wd=valid[d]?fx*fy:0
-      const power=(field[a]*wa+field[b]*wb+field[c]*wc+field[d]*wd)/(wa+wb+wc+wd)
-      const rgb=color(power-mean)
-      const index=(y*width+x)*4
-      pixels[index]=rgb[0]; pixels[index+1]=rgb[1]; pixels[index+2]=rgb[2]; pixels[index+3]=255
+      const a=slot[y0*w+x0],b=slot[y0*w+x1],c=slot[y1*w+x0],d=slot[y1*w+x1]
+      const wa=a>=0?(1-fx)*(1-fy):0,wb=b>=0?fx*(1-fy):0
+      const wc=c>=0?(1-fx)*fy:0,wd=d>=0?fx*fy:0,sum=wa+wb+wc+wd
+      const k=p*4
+      src[k]=Math.max(a,0); src[k+1]=Math.max(b,0)
+      src[k+2]=Math.max(c,0); src[k+3]=Math.max(d,0)
+      weights[k]=wa/sum; weights[k+1]=wb/sum
+      weights[k+2]=wc/sum; weights[k+3]=wd/sum
+      offsets[p]=(y*width+x)*4
+      pixels[offsets[p]+3]=255
+      p++
     }
   }
   const texture=new THREE.DataTexture(pixels,width,height)
@@ -76,8 +102,29 @@ function coverage(grid,tx,mean) {
   texture.minFilter=THREE.LinearMipMapLinearFilter
   texture.generateMipmaps=true
   texture.anisotropy=4
-  texture.needsUpdate=true
-  return texture
+  let base=0,mean=0,k=0,last=-1
+  function select(tx,center) {
+    base=grid.tx_order.indexOf(tx)*stride
+    mean=center
+    last=-1
+  }
+  function update(u) {
+    if(last===u)return
+    last=u
+    while(k>0 && phases[k]>u)k--
+    while(k<slices-2 && phases[k+1]<=u)k++
+    const f=(u-phases[k])/(phases[k+1]-phases[k]),a=base+k*cells,b=a+cells
+    for(let j=0;j<cells;j++)
+      field[j]=(values[a+j]+(values[b+j]-values[a+j])*f)*unit-mean
+    for(let j=0;j<offsets.length;j++){
+      const m=j*4,dst=offsets[j]
+      const rgb=color(field[src[m]]*weights[m]+field[src[m+1]]*weights[m+1]+
+        field[src[m+2]]*weights[m+2]+field[src[m+3]]*weights[m+3])
+      pixels[dst]=rgb[0]; pixels[dst+1]=rgb[1]; pixels[dst+2]=rgb[2]
+    }
+    texture.needsUpdate=true
+  }
+  return {texture,select,update}
 }
 
 // One instanced quad per measured interval. Its end caps and edges use pixel
@@ -138,18 +185,16 @@ function createTrail(side,viewport,head,capacity) {
   return trail
 }
 
-// The two passages store timestamps in seconds. S2 starts at recording time
-// zero, S4 starts at the first packet, and S5 provides stitched window phases.
-export function createSignals(data,key,viewport) {
+// Every receiver pose is timed in the same normalized domain as the GLB action.
+export function createSignals(data,values,viewport) {
   const rows=data.trajectory
-  const origin=key==='s4'?rows[0].t_s:0
-  const phases=rows.map(p=>p.t_norm ?? (p.t_s-origin)/data.timeline.real_duration_s)
+  const phases=rows.map(p=>p.t_norm)
   const floor=data.scene_meta.floor_y
   const points=rows.map(p=>new THREE.Vector3().fromArray(p.position ?? p.pos).setY(floor+.041))
   const head=new THREE.Vector3(0,floor+.04,0)
-  const textures=new Map()
+  const field=coverage(data.heatmap,values)
   const map=new THREE.Mesh(mapGeometry(data.heatmap),new THREE.MeshBasicMaterial({
-    transparent:true, opacity:.84, alphaTest:.38, depthWrite:false
+    map:field.texture, transparent:true, opacity:.84, alphaTest:.38, depthWrite:false
   }))
   map.position.y=floor+.015-map.geometry.attributes.position.getY(0)
   map.renderOrder=-1
@@ -165,13 +210,10 @@ export function createSignals(data,key,viewport) {
   const trails=[0,1].map(side=>createTrail(side,viewport,head,points.length))
   const matrix=new THREE.Matrix4()
   const tint=new THREE.Color()
-  let lastPhase=0
+  let lastPhase=0,reached=0
   function populate(tx) {
-    if(!textures.has(tx)) {
-      const stat=metricsFor(data.metrics,tx)
-      textures.set(tx,coverage(data.heatmap,tx,stat.simulated_mean_db ?? stat.sim_mean))
-    }
-    map.material.map=textures.get(tx)
+    field.select(tx,metricsFor(data.metrics,tx).simulated_mean_db)
+    field.update(lastPhase)
     for(const [side,path] of paths.entries()) {
       const indices=[]
       rows.forEach((row,i)=>{
@@ -187,30 +229,36 @@ export function createSignals(data,key,viewport) {
       path.computeBoundingSphere()
       path.instanceMatrix.needsUpdate=path.instanceColor.needsUpdate=true
       path.count=0
-      // Never join separate recording windows or span a missing measurement.
+      // Only measured packets get colored dots. A neutral line follows the
+      // registered receiver through gaps, never joining separate recordings.
       const through=new Uint32Array(indices.length+1)
       const geometry=trails[side].geometry
       const {startPos,endPos,startTint,endTint,sampleIndex}=geometry.attributes
-      let count=0
-      for(let j=0;j<indices.length;j++){
-        const i=indices[j]
-        if(indices[j+1]===i+1 && rows[i].window_id===rows[i+1].window_id){
+      let count=0,j=0
+      for(let i=0;i<rows.length;i++){
+        const measured=indices[j]===i
+        if(i+1<rows.length && rows[i].window_id===rows[i+1].window_id){
           const a=points[i],b=points[i+1]
           startPos.setXYZ(count,a.x,head.y,a.z)
           endPos.setXYZ(count,b.x,head.y,b.z)
-          // A quiet white reference line leaves the full simulation field legible.
           if(side){
             startTint.setXYZ(count,1,1,1)
             endTint.setXYZ(count,1,1,1)
-          }else{
+          }else if(measured && indices[j+1]===i+1){
             startTint.copyAt(count,path.instanceColor,j)
             endTint.copyAt(count,path.instanceColor,j+1)
+          }else{
+            startTint.setXYZ(count,.34,.38,.42)
+            endTint.setXYZ(count,.34,.38,.42)
           }
-          sampleIndex.setX(count++,j)
+          sampleIndex.setX(count++,i)
         }
-        through[j+1]=count
+        if(measured){
+          through[j+1]=through[j]+Number(indices[j+1]===i+1 && rows[i].window_id===rows[i+1].window_id)
+          j++
+        }
       }
-      path.userData={indices,through}
+      path.userData={indices,through,segments:count}
       for(const attr of [startPos,endPos,startTint,endTint,sampleIndex])attr.needsUpdate=true
       geometry.instanceCount=0
     }
@@ -218,16 +266,22 @@ export function createSignals(data,key,viewport) {
   function advance(phase,receiver) {
     const wrapped=phase<lastPhase
     lastPhase=phase
+    field.update(phase)
+    if(wrapped)reached=0
+    while(reached<phases.length && phases[reached]<=phase)reached++
     head.x=receiver.x
     head.z=receiver.z
     for(let side=0;side<2;side++){
       const path=paths[side],trail=trails[side]
-      const {indices,through}=path.userData
+      const {indices,segments}=path.userData
       let n=wrapped?0:path.count
       while(n<indices.length && phases[indices[n]]<=phase)n++
       path.count=n
-      trail.geometry.instanceCount=through[n]
-      trail.material.uniforms.reached.value=n
+      const g=trail.geometry,keys=g.attributes.sampleIndex.array
+      let drawn=wrapped?0:g.instanceCount
+      while(drawn<segments && keys[drawn]<reached)drawn++
+      g.instanceCount=drawn
+      trail.material.uniforms.reached.value=reached
     }
     return wrapped
   }

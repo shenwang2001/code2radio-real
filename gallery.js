@@ -1,7 +1,7 @@
 import * as THREE from 'three'
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { createSignals, metricsFor, readings } from './signals.js?v=3'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js?v=5'
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js?v=5'
+import { createSignals, floorValues, metricsFor, readings } from './signals.js?v=5'
 
 const $ = s => document.querySelector(s)
 const all = s => [...document.querySelectorAll(s)]
@@ -10,7 +10,9 @@ const divider=$('#split'), tooltip=$('#inspect'), marker=$('#point')
 const pins=all('[data-pin]')
 const pinCenters=[]
 const scenes={
+  s1:{folder:'s1_pq_passage',seconds:56},
   s2:{folder:'s2_pq_passage',seconds:52},
+  s3:{folder:'s3_pq505',seconds:50},
   s4:{folder:'s4_qr_passage',seconds:60},
   s5:{folder:'s5_qr512',seconds:35}
 }
@@ -34,19 +36,20 @@ const {clamp,degToRad}=THREE.MathUtils
 const vector=new THREE.Vector3()
 const receiver=new THREE.Vector3()
 const viewport=new THREE.Vector3()
-let current, requested='s2', tx='TX_02', roof=false, showPins=true
+let current, requested='s1', tx='TX_02', roof=false, showPins=true
 let width=0,height=0,dpr=1,share=.5,dirty=true,selected=null,locked=false
 let pendingPointer, splitPointer, tap
 
 async function loadScene(key) {
   const {folder,seconds}=scenes[key]
   const path='./assets/'+folder+'/'
-  const [data,model]=await Promise.all([
-    fetch(path+'rf_data.json?v=3').then(r=>{
+  const [data,model,values]=await Promise.all([
+    fetch(path+'rf_data.json?v=5').then(r=>{
       if(!r.ok)throw Error('Signal data unavailable')
       return r.json()
     }),
-    loader.loadAsync(path+'scene.glb?v=3')
+    loader.loadAsync(path+'scene.glb?v=5'),
+    fetch(path+'heatmap_4d.bin?v=5').then(floorValues)
   ])
   const meta=data.scene_meta
   const rig=model.scene.getObjectByName('RobotRig')
@@ -60,7 +63,7 @@ async function loadScene(key) {
   sun.target.position.fromArray(bounds.min).lerp(vector.fromArray(bounds.max),.5)
   sun.position.copy(sun.target.position).add(new THREE.Vector3(-9,40,10))
   sun.castShadow=true
-  const extent={s2:14,s4:21,s5:7.8}[key]
+  const extent={s1:15,s2:14,s3:7.8,s4:21,s5:7.8}[key]
   Object.assign(sun.shadow.camera,{left:-extent,right:extent,top:extent,bottom:-extent,near:15,far:85})
   sun.shadow.camera.updateProjectionMatrix()
   sun.shadow.mapSize.setScalar(2048)
@@ -86,7 +89,7 @@ async function loadScene(key) {
     material.stencilRef=1
     material.stencilZPass=THREE.ReplaceStencilOp
   })
-  const signals=createSignals(data,key,viewport)
+  const signals=createSignals(data,values,viewport)
   for(const overlay of [signals.map,...signals.paths,...signals.trails]){
     // Equal to the cleared stencil value (0). Default stencil operations keep it intact.
     overlay.material.stencilWrite=true
@@ -105,6 +108,8 @@ async function loadScene(key) {
 // Frame the actual visible architecture. The long axes of the two passages
 // run in different directions. Turn each along the tall side of a phone.
 const views={
+  s1:{wide:[66,71,13,.7,.7,-3.5],tall:[17,54,14,1.4,.7,-6]},
+  s3:{wide:[-10,77,15,2.7,.4,-1.4],tall:[-78,70,12,2.7,.4,-1.4]},
   s2:{wide:[66,71,11.5,1.5,.7,-3],tall:[18,54,13,2,.7,-6]},
   s4:{wide:[-15,74,36,16,.7,0],tall:[-75,58,21,12,.7,0]},
   s5:{wide:[22,54,19,3.39,.1,-4.5],tall:[22,55,21,3.39,.1,-4.5]}
@@ -188,7 +193,7 @@ function reset() {
   clearInspection()
   frameView()
   // The recorded route doubles back within the entrance end of the passage.
-  const acrossRoute=current?.key==='s2' && width/height>=1.15
+  const acrossRoute=(current?.key==='s1' || current?.key==='s2') && width/height>=1.15
   setSplit(acrossRoute ? project(vector.set(2.6,.3,-3.9)).x/width : .5)
 }
 async function switchScene(key) {
@@ -196,7 +201,7 @@ async function switchScene(key) {
   setButtons('[data-scene]','scene',key)
   clearInspection()
   stage.setAttribute('aria-busy','true')
-  status.textContent='Loading '+$('[data-scene="'+key+'"]').textContent.split(' · ')[1]+'…'
+  status.textContent='Loading '+$('[data-scene="'+key+'"]').title+'…'
   status.hidden=false
   try {
     if(!cache.has(key))cache.set(key,loadScene(key))
@@ -314,6 +319,8 @@ function clearVehicle(position) {
 }
 // Keep short leaders clear of the handle, comparison captions and each other.
 const pinOffsets={
+  s1:{wide:[[0,-33],[-30,-24]],tall:[[-32,-26],[32,-18]]},
+  s3:{wide:[[-35,-26],[30,-24]],tall:[[-33,-22],[29,21]]},
   s2:{wide:[[0,-33],[-30,-24]],tall:[[-32,-26],[32,-18]]},
   s4:{wide:[[0,33],[0,-33]],tall:[[32,19],[-36,-9]]},
   s5:{wide:[[0,-33],[32,-12]],tall:[[-26,-27],[31,-13]]}
@@ -436,4 +443,4 @@ function draw(now) {
 }
 resize()
 renderer.setAnimationLoop(draw)
-switchScene('s2')
+switchScene('s1')
